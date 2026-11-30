@@ -9,6 +9,8 @@ from main import main
 
 import sv_ttk
 
+MIN_SAMPLERATE = 96_000 # Hz. Recordings below this sample rate are skipped when the ultrasonic option is checked
+
 class App:
     """ Initilising app """
     def __init__(self, root):
@@ -18,19 +20,35 @@ class App:
         self.root.title("BatBuddy")
         self.root.geometry("1240x720")
 
-        self.root.grid_rowconfigure(0, weight=1)            
+        self.root.minsize(800, 400)
+        self.root.grid_rowconfigure(0, weight=1)
         self.root.grid_columnconfigure(0, weight=1)
 
-        self.frame = ttk.Frame(self.root)
-        self.frame.grid(padx=0, pady=0, sticky="nsew")  
+        # Scrollable container: all content sits in self.frame, inside a canvas with a scrollbar
+        style = ttk.Style()
+        bg = style.lookup("TFrame", "background") or style.lookup(".", "background") or "white"
+        self.canvas = tk.Canvas(self.root, highlightthickness=0, borderwidth=0, background=bg)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar_main = ttk.Scrollbar(self.root, orient="vertical", command=self.canvas.yview)
+        scrollbar_main.grid(row=0, column=1, sticky="ns")
+        self.canvas.configure(yscrollcommand=scrollbar_main.set)
+
+        self.frame = ttk.Frame(self.canvas)
+        self.frame_id = self.canvas.create_window((0, 0), window=self.frame, anchor="nw")
+        self.canvas.bind("<Configure>", self._fit_frame)
+        self.root.bind_all("<MouseWheel>", self._on_mousewheel) # Windows/macOS
+        self.root.bind_all("<Button-4>", self._on_mousewheel) # Linux
+        self.root.bind_all("<Button-5>", self._on_mousewheel)
 
         self.frame.grid_columnconfigure(0, weight=1)
+        self.frame.grid_rowconfigure(2, weight=1) # Analysis section takes up remaining height
 
         # Selection of folders 
         folder_selection_frame = ttk.LabelFrame(self.frame, text="Folder selection")
         folder_selection_frame.grid(row=0, column=0, padx=25, pady=10, sticky="nsew")
 
-        self.dir_var = StringVar(value="No folders selected")                                                                  
+        self.dir_var = StringVar(value="No folders selected")
+        self.dir_var.trace_add("write", lambda *_: self.root.after_idle(self._fit_frame)) # Folder list changes the content height
         self.dirs = []
 
         self.button_browse_frame = ttk.Frame(folder_selection_frame)
@@ -81,10 +99,36 @@ class App:
         info_cores.pack(side="left", padx=0, pady=10)
         ToolTip(info_cores, "Select number of logical processors the tool can use to analyse the recordings in parallel. \nUse a lower number of processors when you still need to use the computer for other tasks.\n\nIt is recommended to first try out the tool on half of the logical processors available. \nIt is not recommended to maximize this value.")
 
+        ## Folder name filter
+        self.filter_frame = ttk.Frame(parameter_frame)
+        self.filter_frame.grid(row=2, column=0, padx=15, pady=5, sticky="w")
+        self.var_folder_filter = tk.StringVar(value="")
+        lbl_filter = ttk.Label(self.filter_frame, text="Only folders containing")
+        lbl_filter.pack(side="left", padx=10, pady=10)
+
+        entry_filter = ttk.Entry(self.filter_frame, textvariable=self.var_folder_filter, width=30)
+        entry_filter.pack(side="left", padx=10, pady=10)
+
+        info_filter = ttk.Label(self.filter_frame, text="ℹ", cursor="question_arrow")
+        info_filter.pack(side="left", padx=0, pady=10)
+        ToolTip(info_filter, "Only analyse folders whose name contains this text (not case-sensitive). \nSeparate multiple options with a comma, e.g. 'Site1, Site2'. \nLeave empty to analyse all folders.")
+
+        ## Ultrasonic recordings only
+        self.var_ultrasonic = tk.BooleanVar(value=True)
+        self.ultrasonic_frame = ttk.Frame(parameter_frame)
+        self.ultrasonic_frame.grid(row=3, column=0, padx=25, pady=15, sticky="w")
+        checkbox_ultrasonic = ttk.Checkbutton(self.ultrasonic_frame, text=f"Skip non-ultrasonic recordings (sample rate < {MIN_SAMPLERATE // 1000} kHz)", variable=self.var_ultrasonic, onvalue=True, offvalue=False)
+        checkbox_ultrasonic.pack(side="left")
+
+        info_ultrasonic = ttk.Label(self.ultrasonic_frame, text="ℹ", cursor="question_arrow")
+        info_ultrasonic.pack(side="left", padx=10)
+        ToolTip(info_ultrasonic, "Skips wav-files recorded at a sample rate too low to contain bat calls \n(e.g. AudioMoth recordings made for birds at 48 kHz). \nOnly the file header is read, so this check is fast.")
+
         # Start analysis button 
         analysis_frame = ttk.LabelFrame(self.frame, text="Analysis")
         analysis_frame.grid(row=2, column=0, padx=25, pady=10, sticky="nsew")
-        analysis_frame.columnconfigure(0, weight=1) 
+        analysis_frame.columnconfigure(0, weight=1)
+        analysis_frame.rowconfigure(4, weight=1) # Log box grows with the window
 
 
         self.button_frame = ttk.Frame(analysis_frame)
@@ -130,9 +174,7 @@ class App:
         log_frame.grid(row=4, column=0, padx=25, pady=10, sticky="nsew")
 
         log_frame.grid_columnconfigure(0, weight=1)
-
-        style = ttk.Style()
-        bg = style.lookup("TFrame", "background")
+        log_frame.grid_rowconfigure(0, weight=1)
 
         self.msg_log_output = tk.Text(
             log_frame,
@@ -141,11 +183,34 @@ class App:
             borderwidth=0,
             wrap="word"
         )
-        self.msg_log_output.grid(row=0, column=0, padx=25, pady=5, sticky="nsew")
+        self.msg_log_output.grid(row=0, column=0, padx=(25, 0), pady=5, sticky="nsew")
+
+        log_scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=self.msg_log_output.yview)
+        log_scrollbar.grid(row=0, column=1, padx=(0, 25), pady=5, sticky="ns")
+        self.msg_log_output.configure(yscrollcommand=log_scrollbar.set)
 
         ## Queue for messages from script
         self.msg_queue = self.manager.Queue()
         self.root.after(100, self.poll_queue)
+
+
+    """ Stretch content to the window; when the window is smaller than the content, keep the content height so the canvas scrolls """
+    def _fit_frame(self, event=None):
+        width = self.canvas.winfo_width()
+        height = max(self.canvas.winfo_height(), self.frame.winfo_reqheight())
+        self.canvas.itemconfigure(self.frame_id, width=width, height=height)
+        self.canvas.configure(scrollregion=(0, 0, width, height))
+
+
+    """ Scroll the window with the mouse wheel, except when hovering the log box (which scrolls itself) """
+    def _on_mousewheel(self, event):
+        if isinstance(event.widget, tk.Text): return
+        if self.frame.winfo_reqheight() <= self.canvas.winfo_height(): return
+
+        if event.num == 4: step = -1
+        elif event.num == 5: step = 1
+        else: step = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(step, "units")
 
 
     """ Select single folders to analyse """
@@ -194,7 +259,17 @@ class App:
 
         self.worker = threading.Thread(
             target=main,
-            kwargs={"dir_list": self.dirs, "recursive": self.var_recursive.get(), "log_path": False, "msg_queue": self.msg_queue, "cancel_event": self.cancel_event, "proc": self.var_cores.get(), "app": True},
+            kwargs={
+                "dir_list": self.dirs,
+                "recursive": self.var_recursive.get(),
+                "log_path": False,
+                "msg_queue": self.msg_queue,
+                "cancel_event": self.cancel_event,
+                "proc": self.var_cores.get(),
+                "folder_filter": self.var_folder_filter.get().split(","),
+                "min_samplerate": MIN_SAMPLERATE if self.var_ultrasonic.get() else None,
+                "app": True
+                },
             daemon=True
         )
         self.worker.start()
