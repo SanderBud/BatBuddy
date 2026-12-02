@@ -1,4 +1,3 @@
-
 from datetime import datetime, timedelta
 import glob
 import os
@@ -209,8 +208,10 @@ def main(
 
             output_name_path = os.path.join(dir, output_name_new)
 
-            df_total = pd.DataFrame(csv_data_total)
-            df_total_tidy = overlap_tidy(df_total, threshold=5)
+            if csv_data_total:
+                df_total_tidy = overlap_tidy(pd.DataFrame(csv_data_total), threshold=5)
+            else: # No detections in this batch: write an empty csv with header only
+                df_total_tidy = pd.DataFrame(columns=["filename", "filepath", "category", "confidence", "start_time_ms", "end_time_ms", "freq_min", "freq_max"])
 
             df_total_tidy.to_csv(output_name_path, index=False, encoding='utf-8')
 

@@ -43,6 +43,7 @@ def overlap_tidy(df, threshold=5):
 
     # Only keep Feeding buzz and Social call categories
     df = df[df['category'] != "Other"]
+    if df.empty: return df.reset_index(drop=True)
 
     # Check if calls (within a file and the same category) start or end at the same time and assign these to the same group number  
     df_out = []
